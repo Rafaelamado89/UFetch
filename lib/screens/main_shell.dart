@@ -1,16 +1,15 @@
 import 'package:flutter/material.dart';
 
-import '../l10n/app_strings.dart';
-import '../state/app_scope.dart';
+import '../app_strings.dart';
 import 'categories_screen.dart';
 import 'favorites_screen.dart';
 import 'home_screen.dart';
 import 'settings_screen.dart';
 
-/// Estrutura principal: BottomNavigationBar em portrait e NavigationRail em
-/// landscape, alternando entre Início, Categorias, Favoritos e Definições.
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  const MainShell({super.key, required this.onLanguageChanged});
+
+  final ValueChanged<String> onLanguageChanged;
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -19,93 +18,40 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _index = 0;
 
-  // GlobalKey: preserva o estado dos separadores quando a orientação muda
-  // (a IndexedStack muda de posição na árvore entre portrait e landscape).
-  final GlobalKey _stackKey = GlobalKey();
-
-  void _goTo(int index) => setState(() => _index = index);
+  Widget _otherPage() => switch (_index) {
+        1 => const CategoriesScreen(),
+        2 => const FavoritesScreen(),
+        _ => SettingsScreen(onLanguageChanged: widget.onLanguageChanged),
+      };
 
   @override
   Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    final favCount = AppScope.of(context).favorites.length;
-    final landscape = MediaQuery.orientationOf(context) == Orientation.landscape;
-
-    final pages = <Widget>[
-      HomeScreen(onNavigate: _goTo),
-      const CategoriesScreen(),
-      const FavoritesScreen(),
-      const SettingsScreen(),
-    ];
-
-    Widget favIcon(IconData icon) => Badge(
-          isLabelVisible: favCount > 0,
-          label: Text('$favCount'),
-          child: Icon(icon),
-        );
-
-    final body = IndexedStack(key: _stackKey, index: _index, children: pages);
-
-    if (landscape) {
-      return Scaffold(
-        body: SafeArea(
-          child: Row(
-            children: [
-              NavigationRail(
-                selectedIndex: _index,
-                onDestinationSelected: _goTo,
-                labelType: NavigationRailLabelType.all,
-                leading: Padding(
-                  padding: const EdgeInsets.only(top: 8, bottom: 8),
-                  child: Icon(Icons.bolt_rounded,
-                      color: Theme.of(context).colorScheme.primary, size: 32, semanticLabel: s.appName),
-                ),
-                destinations: [
-                  NavigationRailDestination(
-                      icon: const Icon(Icons.home_outlined),
-                      selectedIcon: const Icon(Icons.home),
-                      label: Text(s.navHome)),
-                  NavigationRailDestination(
-                      icon: const Icon(Icons.grid_view_outlined),
-                      selectedIcon: const Icon(Icons.grid_view_rounded),
-                      label: Text(s.navCategories)),
-                  NavigationRailDestination(
-                      icon: favIcon(Icons.favorite_border),
-                      selectedIcon: favIcon(Icons.favorite),
-                      label: Text(s.navFavorites)),
-                  NavigationRailDestination(
-                      icon: const Icon(Icons.settings_outlined),
-                      selectedIcon: const Icon(Icons.settings),
-                      label: Text(s.navSettings)),
-                ],
-              ),
-              const VerticalDivider(width: 1),
-              Expanded(child: body),
-            ],
-          ),
-        ),
-      );
-    }
+    final strings = AppStrings.of(context);
 
     return Scaffold(
-      body: body,
+      // O Início fica sempre em memória (não repete o pedido à API).
+      // Os outros separadores são recriados ao abrir, para lerem os dados
+      // guardados mais recentes (favoritos, categorias).
+      body: IndexedStack(
+        index: _index == 0 ? 0 : 1,
+        children: [
+          const HomeScreen(),
+          _index == 0 ? const SizedBox.shrink() : _otherPage(),
+        ],
+      ),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _index,
-        onTap: _goTo,
+        onTap: (index) => setState(() => _index = index),
         type: BottomNavigationBarType.fixed,
         items: [
           BottomNavigationBarItem(
-              icon: const Icon(Icons.home_outlined), activeIcon: const Icon(Icons.home), label: s.navHome),
+              icon: const Icon(Icons.home), label: strings.navHome),
           BottomNavigationBarItem(
-              icon: const Icon(Icons.grid_view_outlined),
-              activeIcon: const Icon(Icons.grid_view_rounded),
-              label: s.navCategories),
+              icon: const Icon(Icons.category), label: strings.navCategories),
           BottomNavigationBarItem(
-              icon: favIcon(Icons.favorite_border), activeIcon: favIcon(Icons.favorite), label: s.navFavorites),
+              icon: const Icon(Icons.favorite), label: strings.navFavorites),
           BottomNavigationBarItem(
-              icon: const Icon(Icons.settings_outlined),
-              activeIcon: const Icon(Icons.settings),
-              label: s.navSettings),
+              icon: const Icon(Icons.settings), label: strings.navSettings),
         ],
       ),
     );

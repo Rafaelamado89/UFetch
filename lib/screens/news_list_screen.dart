@@ -1,208 +1,190 @@
 import 'package:flutter/material.dart';
 
-import '../l10n/app_strings.dart';
+import '../app_strings.dart';
 import '../models/article.dart';
 import '../models/news_category.dart';
-import '../state/app_scope.dart';
-import '../widgets/article_card.dart';
-import '../widgets/language_filter_button.dart';
-import '../widgets/state_views.dart';
+import '../services/news_service.dart';
+import '../services/prefs_service.dart';
+import '../widgets/article_tile.dart';
+import '../widgets/error_view.dart';
+import 'news_detail_screen.dart';
 
-/// Lista de notícias de uma categoria, ou pesquisa global por palavras-chave.
-/// Permite atualizar (pull-to-refresh / botão), pesquisar e filtrar por idioma.
+/// Lista de notícias de uma categoria ou de uma pesquisa.
 class NewsListScreen extends StatefulWidget {
-  const NewsListScreen.category({super.key, required String this.categoryId}) : isSearch = false;
+  const NewsListScreen({super.key, this.category, this.query});
 
-  const NewsListScreen.search({super.key})
-      : categoryId = null,
-        isSearch = true;
-
-  final String? categoryId;
-  final bool isSearch;
+  final NewsCategory? category;
+  final String? query;
 
   @override
   State<NewsListScreen> createState() => _NewsListScreenState();
 }
 
 class _NewsListScreenState extends State<NewsListScreen> {
-  final TextEditingController _searchController = TextEditingController();
-  Future<List<Article>>? _future;
-  String? _lang;
-  String _query = '';
+  final _service = NewsService();
+  final _prefs = PrefsService();
+  late final TextEditingController _searchController;
+
+  String? _language;
+  late Future<List<Article>> _newsFuture;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_lang == null) {
-      // Idioma inicial = preferência das Definições; depois pode ser mudado aqui.
-      _lang = AppScope.read(context).newsLanguageFor(Localizations.localeOf(context));
-      _future = _fetch();
-    }
+  void initState() {
+    super.initState();
+    _searchController = TextEditingController(text: widget.query ?? '');
+    _searchController.addListener(_onSearchChanged);
+    _newsFuture = _loadNews();
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _searchController
+      ..removeListener(_onSearchChanged)
+      ..dispose();
     super.dispose();
   }
 
-  Future<List<Article>>? _fetch() {
-    final service = AppScope.read(context).newsService;
-    if (widget.isSearch) {
-      if (_query.isEmpty) return null;
-      return service.search(query: _query, lang: _lang);
+  void _onSearchChanged() => setState(() {});
+
+  Future<List<Article>> _loadNews() async {
+    final language = _language ??= await _prefs.loadNewsLanguage();
+    final query = _searchController.text.trim();
+
+    if (query.isNotEmpty) {
+      return _service.search(query, language: language);
     }
-    return service.topHeadlines(category: widget.categoryId!, lang: _lang, query: _query);
+    return _service.fetchTopHeadlines(
+      category: widget.category?.id ?? 'general',
+      language: language,
+    );
   }
 
-  void _load() {
+  void _refresh() => setState(() => _newsFuture = _loadNews());
+
+  void _changeLanguage(String code) {
     setState(() {
-      _future = _fetch();
+      _language = code;
+      _newsFuture = _loadNews();
     });
   }
 
-  Future<void> _refresh() async {
-    _load();
-    try {
-      await _future;
-    } catch (_) {}
-  }
-
-  void _submit(String value) {
-    FocusScope.of(context).unfocus();
-    _query = value.trim();
-    _load();
-  }
-
-  void _clear() {
-    _searchController.clear();
-    _submit('');
-  }
-
-  NewsCategory? _category(BuildContext context) {
-    if (widget.categoryId == null) return null;
-    for (final c in AppScope.of(context).categories) {
-      if (c.id == widget.categoryId) return c;
-    }
-    return null;
-  }
+  void _openArticle(Article article) => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => NewsDetailScreen(article: article)),
+      );
 
   @override
   Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    final category = _category(context);
-    final title = widget.isSearch ? s.searchTitle : (category?.name(s.languageCode) ?? s.latest);
+    final strings = AppStrings.of(context);
+    final title = widget.category?.label(strings) ?? strings.searchResults;
 
     return Scaffold(
-      body: RefreshIndicator(
-        onRefresh: _refresh,
-        child: FutureBuilder<List<Article>>(
-          future: _future,
-          builder: (context, snapshot) {
-            final slivers = <Widget>[
-              SliverAppBar(
-                pinned: true,
-                title: Row(
-                  children: [
-                    if (category != null) ...[
-                      Icon(category.icon, color: category.color),
-                      const SizedBox(width: 8),
-                    ],
-                    Flexible(child: Text(title, overflow: TextOverflow.ellipsis)),
-                  ],
-                ),
-                actions: [
-                  LanguageFilterButton(
-                    selected: _lang ?? '',
-                    onSelected: (code) {
-                      _lang = code;
-                      _load();
-                    },
-                  ),
-                  IconButton(tooltip: s.refresh, icon: const Icon(Icons.refresh), onPressed: _load),
-                ],
-              ),
-              SliverToBoxAdapter(child: _searchField(s, category)),
-            ];
-
-            if (_future == null) {
-              slivers.add(SliverFillRemaining(
-                hasScrollBody: false,
-                child: MessageView(icon: Icons.manage_search, title: s.searchTitle, message: s.searchPrompt),
-              ));
-            } else if (snapshot.connectionState != ConnectionState.done) {
-              slivers.add(const SliverFillRemaining(hasScrollBody: false, child: LoadingView()));
-            } else if (snapshot.hasError) {
-              slivers.add(SliverFillRemaining(
-                hasScrollBody: false,
-                child: ErrorView(error: snapshot.error!, onRetry: _load),
-              ));
-            } else {
-              final articles = snapshot.data ?? const <Article>[];
-              if (articles.isEmpty) {
-                slivers.add(SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: MessageView(
-                    icon: Icons.search_off_rounded,
-                    title: _query.isEmpty ? s.noResults : s.noResultsFor(_query),
-                    message: s.tryOtherTerms,
-                    actionLabel: _query.isEmpty ? s.refresh : s.clearSearch,
-                    actionIcon: _query.isEmpty ? Icons.refresh : Icons.clear,
-                    onAction: _query.isEmpty ? _load : _clear,
-                  ),
-                ));
-              } else {
-                slivers.addAll([
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          s.resultsCount(articles.length),
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          PopupMenuButton<String>(
+            tooltip: strings.filterLanguage,
+            icon: const Icon(Icons.translate),
+            initialValue: _language,
+            onSelected: _changeLanguage,
+            itemBuilder: (_) => [
+              for (final code in ['pt', 'en'])
+                PopupMenuItem(value: code, child: Text(strings.languageName(code))),
+            ],
+          ),
+          IconButton(
+            tooltip: strings.refresh,
+            onPressed: _refresh,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: TextField(
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _refresh(),
+              decoration: InputDecoration(
+                labelText: strings.searchLabel,
+                hintText: strings.searchHint,
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _searchController.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: strings.clear,
+                        onPressed: () {
+                          _searchController.clear();
+                          _refresh();
+                        },
+                        icon: const Icon(Icons.clear),
                       ),
-                    ),
-                  ),
-                  ArticleSliverList(articles: articles),
-                  const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                ]);
-              }
-            }
+              ),
+            ),
+          ),
+          Expanded(
+            child: FutureBuilder<List<Article>>(
+              future: _newsFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return ErrorView(error: snapshot.error, onRetry: _refresh);
+                }
 
-            return CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              slivers: slivers,
-            );
-          },
-        ),
+                final articles = snapshot.data ?? [];
+                if (articles.isEmpty) {
+                  return Center(child: Text(strings.noResults));
+                }
+
+                return RefreshIndicator(
+                  onRefresh: () async {
+                    _refresh();
+                    try {
+                      await _newsFuture;
+                    } catch (_) {
+                      // O erro é mostrado pelo FutureBuilder.
+                    }
+                  },
+                  child: _buildList(articles),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _searchField(AppStrings s, NewsCategory? category) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      child: ValueListenableBuilder<TextEditingValue>(
-        valueListenable: _searchController,
-        builder: (context, value, _) => TextField(
-          controller: _searchController,
-          autofocus: widget.isSearch,
-          textInputAction: TextInputAction.search,
-          onSubmitted: _submit,
-          decoration: InputDecoration(
-            hintText: category != null ? s.searchInCategory(category.name(s.languageCode)) : s.searchHint,
-            prefixIcon: const Icon(Icons.search),
-            suffixIcon: value.text.isEmpty
-                ? null
-                : IconButton(tooltip: s.clearSearch, icon: const Icon(Icons.clear), onPressed: _clear),
-            filled: true,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(28), borderSide: BorderSide.none),
-            contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
-          ),
+  Widget _buildList(List<Article> articles) {
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+
+    // Landscape: duas colunas para aproveitar a largura.
+    if (isLandscape) {
+      return GridView.builder(
+        padding: const EdgeInsets.all(8),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisExtent: 110,
         ),
+        itemCount: articles.length,
+        itemBuilder: (_, index) => ArticleTile(
+          article: articles[index],
+          onTap: () => _openArticle(articles[index]),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      itemCount: articles.length,
+      separatorBuilder: (_, __) => const Divider(height: 1),
+      itemBuilder: (_, index) => ArticleTile(
+        article: articles[index],
+        onTap: () => _openArticle(articles[index]),
       ),
     );
   }

@@ -15,7 +15,8 @@ dependencies:
   http: ^1.2.2
   shared_preferences: ^2.3.2
   url_launcher: ^6.3.0
-  intl: any
+  firebase_core: any
+  cloud_firestore: any
 
 dev_dependencies:
   flutter_test:

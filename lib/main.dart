@@ -1,37 +1,78 @@
-import 'dart:ui' show PlatformDispatcher;
-
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/date_symbol_data_local.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
-import 'app.dart';
-import 'config/api_config.dart';
-import 'repositories/local_storage.dart';
-import 'services/demo_news_service.dart';
-import 'services/news_service.dart';
-import 'state/app_controller.dart';
-import 'state/app_scope.dart';
+import 'firebase_options.dart';
+import 'screens/main_shell.dart';
+import 'services/prefs_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Robustez: erros não tratados são registados em vez de terminar a app.
-  FlutterError.onError = (details) {
-    FlutterError.presentError(details);
-    debugPrint('FlutterError: ${details.exceptionAsString()}');
-  };
-  PlatformDispatcher.instance.onError = (error, stack) {
-    debugPrint('Erro não tratado: $error');
-    return true;
-  };
+  // Se o Firebase falhar, a app continua a funcionar (só os favoritos falham).
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  } catch (error, stackTrace) {
+    debugPrint('Firebase indisponível: $error\n$stackTrace');
+  }
 
-  await initializeDateFormatting();
-  final prefs = await SharedPreferences.getInstance();
+  runApp(const UFetchApp());
+}
 
-  final NewsService newsService =
-      ApiConfig.hasKey ? GNewsService(ApiConfig.apiKey) : DemoNewsService();
+class UFetchApp extends StatefulWidget {
+  const UFetchApp({super.key});
 
-  final controller = AppController(storage: LocalStorage(prefs), newsService: newsService)..load();
+  @override
+  State<UFetchApp> createState() => _UFetchAppState();
+}
 
-  runApp(AppScope(controller: controller, child: const UFetchApp()));
+class _UFetchAppState extends State<UFetchApp> {
+  final _prefs = PrefsService();
+
+  // null = usa o idioma do dispositivo.
+  Locale? _locale;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLanguage();
+  }
+
+  Future<void> _loadLanguage() async {
+    final code = await _prefs.loadAppLanguage();
+    if (!mounted || code == null) return;
+    setState(() => _locale = Locale(code));
+  }
+
+  Future<void> _changeLanguage(String code) async {
+    setState(() => _locale = Locale(code));
+    await _prefs.saveAppLanguage(code);
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'U-Fetch',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
+          inputDecorationTheme: const InputDecorationTheme(
+            border: OutlineInputBorder(),
+          ),
+        ),
+        locale: _locale,
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        supportedLocales: const [Locale('pt'), Locale('en')],
+        localeResolutionCallback: (locale, supportedLocales) {
+          final language = locale?.languageCode.toLowerCase();
+          return language == 'pt' ? const Locale('pt') : const Locale('en');
+        },
+        home: MainShell(onLanguageChanged: _changeLanguage),
+      );
 }

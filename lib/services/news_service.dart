@@ -1,115 +1,63 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
-import '../config/api_config.dart';
 import '../models/article.dart';
-import 'news_exception.dart';
 
-/// Contrato do serviço de notícias (permite trocar a API real pelo modo demo).
-abstract class NewsService {
-  /// Idiomas de notícias suportados pelo filtro ('' = qualquer idioma).
-  static const List<String> languages = ['', 'pt', 'en', 'es', 'fr', 'de', 'it'];
-
-  bool get isDemo;
-
-  /// Notícias em destaque / por categoria. [query] é opcional.
-  Future<List<Article>> topHeadlines({
-    String category = 'general',
-    String? lang,
-    String? query,
-  });
-
-  /// Pesquisa por palavras-chave.
-  Future<List<Article>> search({required String query, String? lang});
+/// Lançada quando a app é executada sem a chave da GNews.
+class MissingApiKeyException implements Exception {
+  const MissingApiKeyException();
 }
 
-/// Implementação com a API REST GNews v4 (https://gnews.io/docs/v4).
-class GNewsService implements NewsService {
-  GNewsService(this._apiKey, {http.Client? client}) : _client = client ?? http.Client();
+class NewsService {
+  // A chave NÃO está no código: é passada com
+  // flutter run --dart-define-from-file=env.json
+  static const _apiKey = String.fromEnvironment('GNEWS_API_KEY');
+  static const _baseUrl = 'https://gnews.io/api/v4';
+  static const _timeout = Duration(seconds: 15);
+  static const _maxResults = 10;
 
-  final String _apiKey;
-  final http.Client _client;
+  Future<List<Article>> _getArticles(
+    String endpoint,
+    Map<String, String> params,
+  ) async {
+    if (_apiKey.isEmpty) throw const MissingApiKeyException();
 
-  @override
-  bool get isDemo => false;
+    final uri = Uri.parse('$_baseUrl/$endpoint').replace(queryParameters: {
+      ...params,
+      'max': '$_maxResults',
+      'apikey': _apiKey,
+    });
 
-  @override
-  Future<List<Article>> topHeadlines({
+    final response = await http.get(uri).timeout(_timeout);
+    if (response.statusCode != 200) {
+      throw Exception('GNews (${response.statusCode})');
+    }
+
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final data = json['articles'] as List<dynamic>? ?? [];
+
+    return data
+        .map((item) => Article.fromGNews(item as Map<String, dynamic>))
+        .where((article) => article.title.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// Notícias principais de uma categoria.
+  Future<List<Article>> fetchTopHeadlines({
     String category = 'general',
-    String? lang,
-    String? query,
-  }) {
-    return _fetch('top-headlines', {
-      'category': category,
-      if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
-      if (lang != null && lang.isNotEmpty) 'lang': lang,
-    });
-  }
+    required String language,
+  }) =>
+      _getArticles('top-headlines', {
+        'category': category,
+        'lang': language,
+      });
 
-  @override
-  Future<List<Article>> search({required String query, String? lang}) {
-    // A GNews interpreta espaços como AND; aspas evitam erros de sintaxe com
-    // caracteres especiais.
-    final q = query.trim().replaceAll('"', '');
-    return _fetch('search', {
-      'q': q.contains(' ') ? '"$q"' : q,
-      'sortby': 'publishedAt',
-      if (lang != null && lang.isNotEmpty) 'lang': lang,
-    });
-  }
-
-  Future<List<Article>> _fetch(String endpoint, Map<String, String> params) async {
-    final uri = Uri.parse('${ApiConfig.baseUrl}/$endpoint').replace(
-      queryParameters: {
-        ...params,
-        'max': '${ApiConfig.pageSize}',
-        'apikey': _apiKey,
-      },
-    );
-
-    final http.Response response;
-    try {
-      response = await _client.get(uri).timeout(ApiConfig.timeout);
-    } on SocketException {
-      throw const NewsException(NewsErrorType.noInternet);
-    } on TimeoutException {
-      throw const NewsException(NewsErrorType.timeout);
-    } on http.ClientException catch (e) {
-      throw NewsException(NewsErrorType.noInternet, e.message);
-    } on HandshakeException {
-      throw const NewsException(NewsErrorType.noInternet);
-    }
-
-    switch (response.statusCode) {
-      case 200:
-        break;
-      case 401:
-        throw const NewsException(NewsErrorType.unauthorized);
-      case 403:
-      case 429:
-        throw const NewsException(NewsErrorType.rateLimited);
-      default:
-        if (response.statusCode >= 500) {
-          throw NewsException(NewsErrorType.server, '${response.statusCode}');
-        }
-        throw NewsException(NewsErrorType.invalidResponse, '${response.statusCode}');
-    }
-
-    try {
-      final body = jsonDecode(utf8.decode(response.bodyBytes));
-      if (body is! Map<String, dynamic> || body['articles'] is! List) {
-        throw const NewsException(NewsErrorType.invalidResponse);
-      }
-      return (body['articles'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(Article.fromGNews)
-          .where((a) => a.isValid)
-          .toList(growable: false);
-    } on FormatException {
-      throw const NewsException(NewsErrorType.invalidResponse);
-    }
-  }
+  /// Pesquisa por palavras-chave.
+  Future<List<Article>> search(String query, {required String language}) =>
+      _getArticles('search', {
+        'q': query,
+        'lang': language,
+        'sortby': 'publishedAt',
+      });
 }
